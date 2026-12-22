@@ -1,4 +1,6 @@
 import { useState, useEffect } from 'react';
+import { usePersistedState } from './hooks/usePersistedState';
+import { addToHistory } from './utils/promptHistory';
 import { PromptInput } from './components/PromptInput';
 import { ComponentCard } from './components/ComponentCard';
 import { useComponentGenerator } from './hooks/useComponentGenerator';
@@ -11,9 +13,16 @@ const PROVIDER_CONFIG = {
 } as const;
 
 function App() {
-  const [apiKey, setApiKey] = useState('');
+  const [apiKey, setApiKey] = usePersistedState('rcg:apiKey', '');
   const [showKey, setShowKey] = useState(false);
-  const [provider, setProvider] = useState<Provider>('google');
+  const [provider, setProvider] = usePersistedState<Provider>('rcg:provider', 'google', (raw) => {
+    if (raw !== 'anthropic' && raw !== 'google') throw new Error('invalid provider');
+    return raw;
+  });
+  const [history, setHistory] = usePersistedState<string[]>('rcg:history', [], (raw) => {
+    if (!Array.isArray(raw)) throw new Error('invalid history');
+    return raw.filter((item): item is string => typeof item === 'string');
+  });
   const [envKeys, setEnvKeys] = useState<Record<Provider, boolean>>({
     anthropic: false,
     google: false,
@@ -35,6 +44,7 @@ function App() {
       alert(`${PROVIDER_CONFIG[provider].label} API 키를 입력하거나 .env에 설정해주세요.`);
       return;
     }
+    setHistory((prev) => addToHistory(prev, prompt));
     generate(prompt, apiKey || undefined, provider);
   };
 
@@ -70,7 +80,7 @@ function App() {
               <span className="window-title-text" id="composer-title">새 컴포넌트</span>
             </div>
             <div className="window-body">
-              <PromptInput onGenerate={handleGenerate} isLoading={isLoading} />
+              <PromptInput onGenerate={handleGenerate} isLoading={isLoading} history={history} />
             </div>
           </section>
 
