@@ -42,9 +42,20 @@ describe('anthropicDelta', () => {
     expect(() => anthropicDelta(data)).toThrow('503');
   });
 
-  it('error 이벤트는 에러를 던진다', () => {
-    const data = JSON.stringify({ type: 'error', error: { message: 'overloaded' } });
-    expect(() => anthropicDelta(data)).toThrow('overloaded');
+  it('알 수 없는 error 이벤트는 업스트림 원문 대신 고정 안내 문구를 던진다', () => {
+    const data = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'internal detail xyz' } });
+    expect(() => anthropicDelta(data)).toThrow('모델 응답 중 오류가 발생했습니다');
+    expect(() => anthropicDelta(data)).not.toThrow(/xyz/);
+  });
+
+  it('stop_reason이 max_tokens면 잘림 에러를 던진다', () => {
+    const data = JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } });
+    expect(() => anthropicDelta(data)).toThrow('너무 길어');
+  });
+
+  it('정상 종료 stop_reason은 빈 문자열을 반환한다', () => {
+    const data = JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+    expect(anthropicDelta(data)).toBe('');
   });
 });
 

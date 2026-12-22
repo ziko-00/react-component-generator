@@ -30,7 +30,7 @@ export function createSSEParser(): (chunk: string) => string[] {
 export function anthropicDelta(data: string): string {
   const event = JSON.parse(data) as {
     type: string;
-    delta?: { type?: string; text?: string };
+    delta?: { type?: string; text?: string; stop_reason?: string };
     error?: { type?: string; message?: string };
   };
 
@@ -38,7 +38,12 @@ export function anthropicDelta(data: string): string {
     // 스트림 도중 에러도 연결 단계와 같은 503/429 안내로 매핑되도록 상태 코드를 담는다.
     if (event.error?.type === 'overloaded_error') throw new Error('Claude API error: 503');
     if (event.error?.type === 'rate_limit_error') throw new Error('Claude API error: 429');
-    throw new Error(event.error?.message ?? 'Claude API stream error');
+    // 업스트림 원문은 사용자에게 노출하지 않고 서버 로그에만 남긴다.
+    console.error('Claude stream error:', event.error?.type, event.error?.message);
+    throw new Error('모델 응답 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.');
+  }
+  if (event.type === 'message_delta' && event.delta?.stop_reason === 'max_tokens') {
+    throw new Error('생성된 코드가 너무 길어 잘렸습니다. 더 간단한 컴포넌트를 요청해주세요.');
   }
   if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
     return event.delta.text ?? '';
