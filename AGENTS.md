@@ -50,3 +50,17 @@ API 키는 `.env`의 `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY`로 주거나 UI에�
 
 - 커밋은 `.claude/skills/commit` 스킬을 따른다: 한국어 `feat/fix/refactor/chore: 요약` 형식, 목적별로 분리, `git add -A` 금지.
 - `.agents/*`는 gitignore 대상이며 `.agents/skills/`만 공유된다.
+
+## 코드 평가 (evaluator)
+
+기능 구현·버그 수정 등 코드 작업을 마치면, 사용자에게 완료를 보고하기 전에 `.claude/agents/evaluator.md`의 `evaluator` 서브 에이전트에 평가를 위임한다. 변경 파일 경로, 작업 목표, 실행한 테스트 결과를 함께 넘기고, FAIL/NEEDS_WORK 판정의 결함은 수정한 뒤 다시 평가받는다.
+
+## 민감 파일 접근 차단 (필수)
+
+에이전트는 보안 위험이 있는 파일을 **절대 읽거나 수정·생성하거나 내용을 출력하지 않는다.** `.claude/settings.json`의 `permissions.deny`로도 막혀 있지만, 다른 도구로 우회하지 말고 이 규칙 자체를 지켜야 한다.
+
+- 대상: `.env`, `.env.*`, `*.env`, 이름에 `credential` / `secret`이 들어간 파일, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.netrc`, `~/.ssh`, `~/.aws`, `~/.config/gcloud`.
+- `cat`/`type`/`Get-Content`/`grep`/`head`/`tail` 등 셸 명령, 스크립트, 에디터 도구 어떤 경로로도 위 파일을 열람하지 않는다.
+- API 키가 필요한 작업이 있으면 값을 직접 확인하지 말고 사용자에게 `.env` 설정을 요청한다. 키 값은 코드, 로그, 커밋 메시지, PR 본문에 넣지 않는다.
+- 차단 때문에 작업이 막히면 우회하지 말고 사용자에게 알린다.
+- 환경 변수 구조를 문서화해야 하면 실제 값 없이 키 이름만 담은 `.env.example`을 사용자에게 제안한다.
