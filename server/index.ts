@@ -1,5 +1,6 @@
-import { stripCodeFences, ensureRenderCall } from './generator';
 import { withModelFallback } from './fallback';
+import { anthropicDelta, googleDelta } from './stream';
+import { toErrorResponse, toNdjsonStream } from './ndjsonStream';
 
 // 우선순위 순서. 앞 모델이 실패하면 다음 모델로 폴백한다.
 const GOOGLE_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash'];
@@ -54,6 +55,9 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
+// 업스트림 응답 전체(연결 + 스트리밍)에 허용하는 최대 시간.
+const UPSTREAM_TIMEOUT_MS = 120_000;
+
 type Provider = 'anthropic' | 'google';
 
 const ENV_KEYS: Record<Provider, string | undefined> = {
@@ -65,9 +69,11 @@ function resolveApiKey(provider: Provider, clientKey?: string): string | null {
   return clientKey || ENV_KEYS[provider] || null;
 }
 
-async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
+// 업스트림 스트리밍 요청을 열고, 응답 상태가 정상인지까지만 확인해 Response를 돌려준다.
+async function openAnthropicStream(prompt: string, apiKey: string, signal: AbortSignal): Promise<Response> {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': apiKey,
@@ -76,6 +82,7 @@ async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
     body: JSON.stringify({
       model: 'claude-haiku-4-5-20251001',
       max_tokens: 4096,
+      stream: true,
       system: SYSTEM_PROMPT,
       messages: [{ role: 'user', content: prompt }],
     }),
@@ -84,22 +91,20 @@ async function callAnthropic(prompt: string, apiKey: string): Promise<string> {
   if (!response.ok) {
     throw new Error(`Claude API error: ${response.status}`);
   }
-
-  const data = (await response.json()) as {
-    content: Array<{ type: string; text?: string }>;
-  };
-
-  return data.content
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text)
-    .join('');
+  return response;
 }
 
-async function callGoogleModel(prompt: string, apiKey: string, model: string): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+async function openGoogleModelStream(
+  prompt: string,
+  apiKey: string,
+  model: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
 
   const response = await fetch(url, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
@@ -111,32 +116,16 @@ async function callGoogleModel(prompt: string, apiKey: string, model: string): P
   if (!response.ok) {
     throw new Error(`Gemini API error: ${response.status}`);
   }
-
-  const data = (await response.json()) as {
-    candidates: Array<{
-      content: { parts: Array<{ text?: string }> };
-      finishReason?: string;
-    }>;
-  };
-
-  const candidate = data.candidates?.[0];
-  if (candidate?.finishReason === 'MAX_TOKENS') {
-    throw new Error('생성된 코드가 너무 길어 잘렸습니다. 더 간단한 컴포넌트를 요청해주세요.');
-  }
-
-  return (
-    candidate?.content?.parts
-      ?.map((part) => part.text)
-      ?.join('') ?? ''
-  );
+  return response;
 }
 
-async function callGoogle(prompt: string, apiKey: string): Promise<string> {
-  return withModelFallback(GOOGLE_MODELS, (model) => callGoogleModel(prompt, apiKey, model));
+// 연결 단계에서 실패하면 다음 모델로 폴백한다. (스트림이 시작된 뒤에는 폴백하지 않는다)
+function openGoogleStream(prompt: string, apiKey: string, signal: AbortSignal): Promise<Response> {
+  return withModelFallback(GOOGLE_MODELS, (model) => openGoogleModelStream(prompt, apiKey, model, signal));
 }
 
 const server = Bun.serve({
-  port: 3002,
+  port: Number(process.env.API_PORT ?? 3002),
   async fetch(req) {
     if (req.method === 'OPTIONS') {
       return new Response(null, { headers: CORS_HEADERS });
@@ -157,6 +146,8 @@ const server = Bun.serve({
     }
 
     if (req.method === 'POST' && url.pathname === '/api/generate') {
+      // 클라이언트가 끊거나 시간이 초과되면 업스트림 fetch까지 중단한다.
+      const upstreamAbort = new AbortController();
       try {
         const { prompt, apiKey, provider = 'anthropic' } = (await req.json()) as {
           prompt: string;
@@ -180,35 +171,23 @@ const server = Bun.serve({
           );
         }
 
-        const text =
+        const signal = AbortSignal.any([upstreamAbort.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]);
+
+        const upstream =
           provider === 'google'
-            ? await callGoogle(prompt, resolvedKey)
-            : await callAnthropic(prompt, resolvedKey);
+            ? await openGoogleStream(prompt, resolvedKey, signal)
+            : await openAnthropicStream(prompt, resolvedKey, signal);
 
-        const code = ensureRenderCall(stripCodeFences(text));
-
-        return Response.json({ code }, { headers: CORS_HEADERS });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unknown error';
-
-        if (message.includes('503')) {
-          return Response.json(
-            { error: 'API 서버가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도해주세요.' },
-            { status: 503, headers: CORS_HEADERS }
-          );
-        }
-
-        if (message.includes('429')) {
-          return Response.json(
-            { error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
-            { status: 429, headers: CORS_HEADERS }
-          );
-        }
-
-        return Response.json(
-          { error: message },
-          { status: 500, headers: CORS_HEADERS }
+        return new Response(
+          toNdjsonStream(upstream, provider === 'google' ? googleDelta : anthropicDelta, {
+            onCancel: () => upstreamAbort.abort(),
+          }),
+          { headers: { ...CORS_HEADERS, 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache' } }
         );
+      } catch (err) {
+        upstreamAbort.abort();
+        const { message, status } = toErrorResponse(err);
+        return Response.json({ error: message }, { status, headers: CORS_HEADERS });
       }
     }
 

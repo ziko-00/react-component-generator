@@ -9,6 +9,15 @@ export function stripCodeFences(text: string): string {
     .trim();
 }
 
+/** 스트리밍이 끝난 전체 응답을 실행 가능한 코드로 확정한다. 응답이 비어 있으면 던진다. */
+export function finalizeCode(text: string): string {
+  const code = stripCodeFences(text);
+  if (!code) {
+    throw new Error('모델이 비어 있는 응답을 반환했습니다. 다시 시도해주세요.');
+  }
+  return ensureRenderCall(code);
+}
+
 /**
  * react-live(noInline)는 `render(...)` 호출이 있어야 미리보기를 그린다.
  * 응답에 render 호출이 없으면 첫 컴포넌트 선언을 찾아 자동으로 주입한다.
