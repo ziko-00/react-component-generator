@@ -236,6 +236,36 @@
   content: '■ ';
 }
 
+.prompt-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: -6px;
+  font-size: 13px;
+}
+
+.prompt-counter {
+  margin-left: auto;
+  order: 2;
+  color: var(--ink-soft);
+}
+
+.prompt-counter--over {
+  padding: 1px 6px;
+  background: var(--red);
+  color: var(--paper);
+}
+
+.prompt-error {
+  color: var(--red);
+  font-weight: 700;
+}
+
+.prompt-textarea[aria-invalid='true'] {
+  border-color: var(--red);
+}
+
 /* ───── 버튼 ───── */
 .btn-toggle-key,
 .btn-clear,
